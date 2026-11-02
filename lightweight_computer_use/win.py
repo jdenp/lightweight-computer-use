@@ -55,8 +55,8 @@ def window_title(hwnd):
 
 
 def find_window(window):
-    """hwnd + title for a decimal hwnd string, or first visible window whose title contains window (case-insensitive)."""
-    if window.isdigit():
+    """hwnd + title for an hwnd (int or decimal string), or first visible window whose title contains window (case-insensitive)."""
+    if isinstance(window, int) or str(window).isdigit():
         hwnd = int(window)
         if not user32.IsWindow(hwnd):
             raise ValueError(f"not a window: hwnd {hwnd}")

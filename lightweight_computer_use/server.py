@@ -41,7 +41,7 @@ INSTRUCTIONS = (
     "Keystrokes go to the focused window: check the foreground before type/hotkey, and "
     "avoid esc (it can abort the focused app); the exception is a modal dialog, where "
     "Esc cancels it. "
-    "Windows with empty titles cannot be found by title: use hwnd. "
+    "Windows with empty titles cannot be found by title: use hwnd from the windows tool. "
     "Before navigating, read NAVIGATION.md in the repo root: it indexes the workflow "
     "files under navigation/. Before running any workflow, read that workflow's file "
     "first. Add new notes only when the user asks."
@@ -234,6 +234,21 @@ def hotkey(keys):
     home, end, pageup, pagedown, up, down, left, right, shift, ctrl, alt, win, capslock."""
     win.hotkey(keys)
     return f"pressed hotkey: {'+'.join(keys)}"
+
+
+@mcp.tool
+def windows(title=None):
+    """List visible top-level windows, one per line: hwnd, class, (x, y) w x h in
+    virtual-desktop px, title. Menus, dialogs and popups are their own windows and are
+    not in a PrintWindow capture of their parent: find them here (often an empty title,
+    so match on size or class), then capture them with screenshot(window=<hwnd>).
+    title: optional case-insensitive substring of the title or class."""
+    rows = []
+    for hwnd, cls, (x, y, w, h), t in win.list_windows():
+        if title and title.lower() not in (t + " " + cls).lower():
+            continue
+        rows.append(f"{hwnd} {cls} ({x},{y}) {w}x{h} {t!r}")
+    return "\n".join(rows) or "no matching windows"
 
 
 def main():

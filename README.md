@@ -51,6 +51,9 @@ Deps: fastmcp + Pillow, nothing else.
 - `type` text - unicode, layout independent
 - `scroll` dx,dy - wheel units, 120 = one notch, dy>0 up, dx>0 right
 - `hotkey` [keys] - e.g. `["ctrl","shift","t"]`
+- `windows` - visible top-level windows (hwnd, class, rect, title), optional `title`
+  substring filter. Menus and dialogs are separate windows that a parent's
+  PrintWindow capture misses: find them here, then capture by hwnd
 
 Move/click report the actual cursor position.
 
