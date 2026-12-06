@@ -28,7 +28,14 @@
   down/up events. Absolute coords would need 0-65535 normalization across the
   virtual screen.
 - Input actions start with a 200 ms settle (win.STEP_DELAY_S) so consecutive
-  tool calls don't land mid-UI-update; pairs inside one call are unsleeped.
+  tool calls don't land mid-UI-update. Typed characters go 20 ms apart and
+  key events 50 ms apart: Windows 11 Notepad garbled burst typing and missed
+  burst chords (alt+f4 did nothing).
+- type and hotkey require a target window: brought to the front through the
+  foreground thread's input queue (no Alt tap, which is itself input into the
+  wrong window), confirmed with GetForegroundWindow, and refused when the
+  target's process runs at a higher integrity level (administrator windows
+  drop our input, so it would land in whatever was in front).
 - Machine-level keypresses reach whatever window has focus: an esc sent to
   close the Start menu aborts a focused pi TUI (app.interrupt).
 - Screen/region capture of the left display is pure black on this machine

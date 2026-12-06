@@ -38,9 +38,10 @@ INSTRUCTIONS = (
     "Input is not acknowledged by the OS: a keypress can be dropped, so after a click "
     "or hotkey that should change the screen, take a screenshot and verify before "
     "continuing. "
-    "Keystrokes go to the focused window: check the foreground before type/hotkey, and "
-    "avoid esc (it can abort the focused app); the exception is a modal dialog, where "
-    "Esc cancels it. "
+    "type and hotkey take the target window: they bring it to the front first and send "
+    "nothing when it cannot get there or runs as administrator (Windows blocks input to "
+    "those). Avoid esc (it can abort the focused app); the exception is a modal dialog, "
+    "where Esc cancels it. "
     "Windows with empty titles cannot be found by title: use hwnd from the windows tool. "
     "Before navigating, read NAVIGATION.md in the repo root: it indexes the workflow "
     "files under navigation/. Before running any workflow, read that workflow's file "
@@ -202,22 +203,32 @@ def move(loc):
 
 
 @mcp.tool
-def click(loc, button="left", clicks=1):
-    """Move to [x, y] in virtual-desktop px and click. button: left, right, middle. clicks: 1 or 2."""
+def click(loc, button="left", clicks=1, window=None):
+    """Move to [x, y] in virtual-desktop px and click. button: left, right, middle. clicks: 1 or 2.
+    window: optional title substring or hwnd; the click only happens when that window is the one under the point."""
     x, y = _loc(loc)
+    clicks = int(clicks)
     if button not in win.BUTTONS:
         raise ValueError(f"button must be one of {sorted(win.BUTTONS)}")
     if clicks not in (1, 2):
         raise ValueError("clicks must be 1 or 2")
+    if window is not None:
+        hwnd, title = win.find_window(window)
+        under = win.window_at(x, y)
+        if under != win.root(hwnd):
+            raise ValueError(f"({x},{y}) is over {win.window_title(under)!r}, not {title!r}: nothing clicked")
+        win.check_input_allowed(under)
     cx, cy = win.click(x, y, button, clicks)
     return f"{button}-clicked {clicks}x at ({x},{y}); cursor now at ({cx},{cy})"
 
 
 @mcp.tool
-def type(text):
-    """Type text (unicode, layout independent)."""
+def type(text, window):
+    """Type text (unicode, layout independent) into window (title substring or hwnd), which is brought to the front first."""
+    hwnd, title = win.find_window(window)
+    win.bring_to_front(hwnd)
     win.type_text(text)
-    return f"typed {len(text)} chars"
+    return f"typed {len(text)} chars into {title!r}"
 
 
 @mcp.tool
@@ -228,12 +239,15 @@ def scroll(dx=0, dy=0):
 
 
 @mcp.tool
-def hotkey(keys):
-    """Press key names in order, release in reverse, e.g. ["ctrl", "shift", "t"].
+def hotkey(keys, window):
+    """Press key names in order, release in reverse, e.g. ["ctrl", "shift", "t"] or "ctrl+shift+t",
+    in window (title substring or hwnd), which is brought to the front first.
     Names: letters, digits, f1-f24, enter, tab, esc, space, backspace, delete, insert,
     home, end, pageup, pagedown, up, down, left, right, shift, ctrl, alt, win, capslock."""
+    hwnd, title = win.find_window(window)
+    win.bring_to_front(hwnd)
     win.hotkey(keys)
-    return f"pressed hotkey: {'+'.join(keys)}"
+    return f"pressed hotkey: {keys if isinstance(keys, str) else '+'.join(keys)} in {title!r}"
 
 
 @mcp.tool

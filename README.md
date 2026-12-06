@@ -47,18 +47,26 @@ Deps: fastmcp + Pillow, nothing else.
   windows and on displays whose screen DC is black), `region` [x,y,w,h]
   (virtual-desktop px), `scale`, `fmt` (jpeg/png)
 - `move` [x,y] - move cursor
-- `click` [x,y] - `button` left/right/middle, `clicks` 1/2
-- `type` text - unicode, layout independent
+- `click` [x,y] - `button` left/right/middle, `clicks` 1/2, optional `window`
+  (title substring or hwnd): clicks only when that window is under the point
+- `type` text, `window` - unicode, layout independent, into `window` (title
+  substring or hwnd)
 - `scroll` dx,dy - wheel units, 120 = one notch, dy>0 up, dx>0 right
-- `hotkey` [keys] - e.g. `["ctrl","shift","t"]`
+- `hotkey` [keys], `window` - e.g. `["ctrl","shift","t"]` or `"ctrl+shift+t"`, into
+  `window`
 - `windows` - visible top-level windows (hwnd, class, rect, title), optional `title`
   substring filter. Menus and dialogs are separate windows that a parent's
   PrintWindow capture misses: find them here, then capture by hwnd
 
 Move/click report the actual cursor position.
 
-Input actions are spaced by a fixed 200 ms settle delay; key chords and
-double-clicks inside one call stay tight.
+Input actions are spaced by a fixed 200 ms settle delay. Typed characters go
+20 ms apart and the key events of a chord 50 ms apart; double-clicks stay tight.
+
+`type` and `hotkey` bring their window to the front first and send nothing
+when it can't get there, or when it runs as administrator (Windows drops input
+to it, so the keys would land in whatever was in front). `click` with `window`
+refuses the same way.
 
 ## Navigation learnings
 

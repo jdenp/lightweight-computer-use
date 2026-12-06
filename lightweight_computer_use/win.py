@@ -9,6 +9,10 @@ ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c
 
 # fixed gap between consecutive input actions; pairs inside one call (double-click, key chord) stay tight
 STEP_DELAY_S = 0.2
+# typed text sent in one burst came out garbled in Windows 11 Notepad; 20 ms per character typed it correctly
+CHAR_DELAY_S = 0.02
+# a chord sent in one burst was missed by Windows 11 Notepad (alt+f4 did nothing); 50 ms between key events works
+KEY_DELAY_S = 0.05
 
 
 def settle():
@@ -108,6 +112,108 @@ def client_rect(hwnd):
     pt = wintypes.POINT(r.left, r.top)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
     return (pt.x, pt.y, r.right - r.left, r.bottom - r.top)
+
+
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetAncestor.restype = wintypes.HWND
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+
+GA_ROOT = 2
+SW_RESTORE = 9
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_INTEGRITY_LEVEL = 25
+FOREGROUND_WAIT_S = 0.15
+
+
+def root(hwnd):
+    """The top-level window a window or control belongs to."""
+    return user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+
+
+def _token_integrity(process):
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(process, TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, TOKEN_INTEGRITY_LEVEL, buf, size, ctypes.byref(size)):
+            return None
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        count = advapi32.GetSidSubAuthorityCount(sid)[0]
+        return advapi32.GetSidSubAuthority(sid, count - 1)[0]
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def window_integrity(hwnd):
+    """Integrity level of the process that owns hwnd (0x2000 medium, 0x3000 high = administrator), None if unreadable."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not process:
+        return None
+    try:
+        return _token_integrity(process)
+    finally:
+        kernel32.CloseHandle(process)
+
+
+def own_integrity():
+    return _token_integrity(kernel32.GetCurrentProcess())
+
+
+def check_input_allowed(hwnd):
+    """Raise when Windows would drop our input to hwnd: a window running above our integrity level, as administrator windows do."""
+    theirs, ours = window_integrity(hwnd), own_integrity()
+    if theirs is None or (ours is not None and theirs > ours):
+        raise PermissionError(f"window {hwnd} {window_title(hwnd)!r} runs as administrator: Windows blocks input to it, nothing sent")
+
+
+def bring_to_front(hwnd):
+    """Make hwnd the foreground window and confirm it, or raise; nothing is typed or pressed."""
+    target = root(hwnd)
+    check_input_allowed(target)
+    if user32.IsIconic(target):
+        user32.ShowWindow(target, SW_RESTORE)
+    front = user32.GetForegroundWindow()
+    if root(front) != target:
+        ours = kernel32.GetCurrentThreadId()
+        theirs = user32.GetWindowThreadProcessId(front, None) if front else 0
+        attached = bool(theirs) and theirs != ours and user32.AttachThreadInput(ours, theirs, True)
+        try:
+            user32.BringWindowToTop(target)
+            user32.SetForegroundWindow(target)
+        finally:
+            if attached:
+                user32.AttachThreadInput(ours, theirs, False)
+        time.sleep(FOREGROUND_WAIT_S)
+    front = user32.GetForegroundWindow()
+    if root(front) != target:
+        raise RuntimeError(f"could not bring {window_title(target)!r} to the front ({window_title(front)!r} is), nothing sent")
+    return target
+
+
+def window_at(x, y):
+    """The top-level window under a virtual-desktop point."""
+    return root(user32.WindowFromPoint(wintypes.POINT(x, y)))
 
 
 def get_cursor_pos():
@@ -234,9 +340,11 @@ def scroll(dx=0, dy=0):
 
 
 def type_text(text):
-    """Unicode input: any script, no layout dependency."""
+    """Unicode input: any script, no layout dependency, one character at a time."""
     settle()
-    send_inputs([c for ch in text for c in (_key(0, char=ch), _key(0, up=True, char=ch))])
+    for ch in text:
+        send_inputs([_key(0, char=ch), _key(0, up=True, char=ch)])
+        time.sleep(CHAR_DELAY_S)
 
 
 VK = {
@@ -270,12 +378,14 @@ VK = {
     "windows": 0x5B,
 }
 VK.update({f"f{i}": 0x6F + i for i in range(1, 25)})
-VK.update({c: 0x40 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
+VK.update({c: 0x41 + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
 VK.update({d: 0x30 + int(d) for d in "0123456789"})
 
 
 def hotkey(names):
-    """Press each key, release in reverse order."""
+    """Press each key, release in reverse order. names: a list, or one string like "alt+f4"."""
+    if isinstance(names, str):
+        names = [n.strip() for n in names.split("+") if n.strip()]
     vks = []
     for n in names:
         vk = VK.get(n.lower())
@@ -283,4 +393,6 @@ def hotkey(names):
             raise ValueError(f"unknown key: {n!r}")
         vks.append(vk)
     settle()
-    send_inputs([_key(v) for v in vks] + [_key(v, up=True) for v in reversed(vks)])
+    for event in [_key(v) for v in vks] + [_key(v, up=True) for v in reversed(vks)]:
+        send_inputs([event])
+        time.sleep(KEY_DELAY_S)
